@@ -12,25 +12,25 @@ GitHub にアップロードすれば、Raspberry Pi 上からワンライナー
 
 ### 標準セットアップ（OS・機種・Desktop/Lite を自動判定）
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/setup-waveshare35a.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/seiunlab/waveshare-35a-setup/main/setup-waveshare35a.sh | sudo bash
 ```
 
 ### オプション付き実行例
 ```bash
 # 画面を180度回転 + 仮想キーボードをインストール
-curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/setup-waveshare35a.sh | sudo bash -s -- --rotate 180 --keyboard
+curl -fsSL https://raw.githubusercontent.com/seiunlab/waveshare-35a-setup/main/setup-waveshare35a.sh | sudo bash -s -- --rotate 180 --keyboard
 
 # Raspberry Pi OS Lite + Chromium ブラウザ同梱
-curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/setup-waveshare35a.sh | sudo bash -s -- --with-browser
+curl -fsSL https://raw.githubusercontent.com/seiunlab/waveshare-35a-setup/main/setup-waveshare35a.sh | sudo bash -s -- --with-browser
 
 # Bookworm / Trixie でカメラ併用設定を有効化
-curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/setup-waveshare35a.sh | sudo bash -s -- --camera
+curl -fsSL https://raw.githubusercontent.com/seiunlab/waveshare-35a-setup/main/setup-waveshare35a.sh | sudo bash -s -- --camera
 
 # 事前確認のみ（変更なし）
-curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/setup-waveshare35a.sh | bash -s -- --dry-run
+curl -fsSL https://raw.githubusercontent.com/seiunlab/waveshare-35a-setup/main/setup-waveshare35a.sh | bash -s -- --dry-run
 
 # アンインストール（HDMI 出力へ復帰）
-curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/setup-waveshare35a.sh | sudo bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/seiunlab/waveshare-35a-setup/main/setup-waveshare35a.sh | sudo bash -s -- --uninstall
 ```
 
 ---
