@@ -15,9 +15,9 @@ Raspberry Pi OS **Trixie (Debian 13)** での `raspberrypi-ui-mods` 廃止（`rp
 
 実機にて表示・起動の動作検証が完了している構成の一覧です。
 
-| Raspberry Pi 機種 | OS / エディション | アーキテクチャ | 検証バージョン | 結果 / 備考 |
-| :--- | :--- | :--- | :--- | :--- |
-| **Raspberry Pi Zero 2 W** | Raspberry Pi OS Trixie (Lite) | 64-bit (`arm64`) | `v1.2.0` | ✅ 動作確認済み（自動判定 `bookworm-lite`） |
+| Raspberry Pi 機種 | OS / エディション | アーキテクチャ | 検証バージョン | 検証日 | 結果 / 備考 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Raspberry Pi Zero 2 W** | Raspberry Pi OS Trixie (Lite) | 64-bit (`arm64`) | `v1.2.0` | 2026-12-18 | ✅ 動作確認済み（自動判定 `bookworm-lite`） |
 
 > 他の機種・OS での動作報告も歓迎しています。
 
