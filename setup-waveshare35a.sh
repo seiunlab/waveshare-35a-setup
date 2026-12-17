@@ -2,12 +2,15 @@
 # ==============================================================================
 # Waveshare 3.5inch RPi LCD (A) — All-in-One Automated Setup Script
 # Reference: https://www.waveshare.com/wiki/3.5inch_RPi_LCD_(A)
+# Repository: https://github.com/seiunlab/waveshare-35a-setup/tree/main
 #
 # Supports:
 #   - Raspberry Pi OS Trixie & Bookworm (Desktop: Pi 4 / Pi 5)
-#   - Raspberry Pi OS Trixie & Bookworm (Lite: All Raspberry Pi versions)
+#   - Raspberry Pi OS Trixie & Bookworm (Lite & Desktop: Zero 2 W / Pi 3 / All Pi)
 #     * Auto-handles Trixie modular packages (rpd-x-core / rpd-theme / rpd-preferences)
 #       and Bookworm legacy package (raspberrypi-ui-mods)
+#     * Installs xserver-xorg-video-fbdev + xserver-xorg-legacy + Xwrapper.config
+#     * Explicit /etc/X11/xorg.conf.d/99-fbdev.conf + boot-time SPI fb auto-sync
 #   - Raspberry Pi OS Bullseye 64-bit (FBCP build + rc.local)
 #   - Raspberry Pi OS Bullseye 32-bit & Buster (waveshare/LCD-show)
 #   - Touch calibration (evdev + xinput-calibrator + 99-calibration.conf)
@@ -19,7 +22,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.1.1"
+SCRIPT_VERSION="1.2.0"
 MARKER_BEGIN="# >>> waveshare35a-auto-setup >>>"
 MARKER_END="# <<< waveshare35a-auto-setup <<<"
 DISABLED_TAG="# [waveshare35a-disabled] "
@@ -80,7 +83,7 @@ Usage:
 Options:
   --mode <mode>       Setup mode (default: auto)
                         auto             Auto-detect OS, arch, Pi model, and Desktop/Lite
-                        bookworm-desktop Trixie/Bookworm Desktop (Wiki 3.1.1: Pi 4 & Pi 5)
+                        bookworm-desktop Trixie/Bookworm Desktop (Wiki 3.1.1: Pi 4 & Pi 5 / Desktop)
                         bookworm-lite    Trixie/Bookworm Lite    (Wiki 3.1.2: All Pi models)
                         bullseye-64      Bullseye 64-bit FBCP    (Wiki 3.2)
                         legacy-lcdshow   Bullseye 32-bit/Buster  (Wiki 3.3: LCD-show)
@@ -160,6 +163,16 @@ detect_environment() {
         PI_MODEL="$(tr -d '\0' < /proc/device-tree/model)"
     fi
 
+    MEM_TOTAL_KB=0
+    if [[ -r /proc/meminfo ]]; then
+        MEM_TOTAL_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo || echo 0)"
+    fi
+
+    IS_PI4_OR_5=0
+    if [[ "$PI_MODEL" =~ Raspberry\ Pi\ (4|5|400|500|Compute\ Module\ (4|5)) ]]; then
+        IS_PI4_OR_5=1
+    fi
+
     # Determine boot & config.txt paths
     if [[ -f /boot/firmware/config.txt ]]; then
         BOOT_DIR="/boot/firmware"
@@ -218,12 +231,10 @@ detect_environment() {
     if [[ "$MODE" == "auto" ]]; then
         case "$OS_CODENAME" in
             trixie|bookworm)
-                if [[ $IS_DESKTOP -eq 1 ]] && [[ "$PI_MODEL" =~ Raspberry\ Pi\ (4|5|Compute\ Module\ (4|5)) ]]; then
+                if [[ $IS_DESKTOP -eq 1 ]]; then
                     RESOLVED_MODE="bookworm-desktop"
-                elif [[ $IS_DESKTOP -eq 0 ]]; then
-                    RESOLVED_MODE="bookworm-lite"
                 else
-                    RESOLVED_MODE="bookworm-desktop"
+                    RESOLVED_MODE="bookworm-lite"
                 fi
                 ;;
             bullseye)
@@ -250,7 +261,7 @@ print_summary() {
     echo "======================================================================"
     echo " OS             : ${OS_PRETTY} (${OS_CODENAME})"
     echo " Architecture   : ${ARCH}"
-    echo " Pi Model       : ${PI_MODEL}"
+    echo " Pi Model       : ${PI_MODEL} (RAM: $((MEM_TOTAL_KB / 1024)) MB)"
     echo " Desktop Found  : $([[ $IS_DESKTOP -eq 1 ]] && echo 'Yes' || echo 'No (Lite)')"
     echo " Boot Config    : ${CONFIG_TXT}"
     echo " Overlay Dir(s) : ${OVERLAY_DIRS[*]}"
@@ -324,6 +335,24 @@ restore_commented_config_lines() {
     rm -f "$tmp"
 }
 
+detect_spi_fb_device() {
+    local fb name
+    for fb in /sys/class/graphics/fb*; do
+        [[ -r "${fb}/name" ]] || continue
+        name="$(cat "${fb}/name" 2>/dev/null || true)"
+        if [[ "$name" =~ (ili9486|fbtft|waveshare) ]]; then
+            echo "/dev/$(basename "$fb")"
+            return 0
+        fi
+    done
+    if [[ -e /dev/fb1 ]]; then
+        echo "/dev/fb1"
+    else
+        # Before first reboot on non-KMS config, hdmi_force_hotplug=1 creates fb0 (HDMI) and SPI becomes fb1
+        echo "/dev/fb1"
+    fi
+}
+
 # ------------------------------------------------------------------------------
 # Rotation Mapping (Display Overlay + ADS7846 Touch Calibration)
 # ------------------------------------------------------------------------------
@@ -333,6 +362,13 @@ get_overlay_line() {
         90)  echo "dtoverlay=waveshare35a:rotate=180" ;;
         180) echo "dtoverlay=waveshare35a:rotate=270" ;;
         270) echo "dtoverlay=waveshare35a:rotate=0" ;;
+    esac
+}
+
+get_screen_resolution() {
+    case "$ROTATE" in
+        90|270) echo "320 480" ;;
+        *)      echo "480 320" ;;
     esac
 }
 
@@ -377,8 +413,8 @@ install_waveshare35a_dtbo() {
 }
 
 configure_boot_config() {
-    local cvt_res="$1"       # e.g., "480 320" or "640 480"
-    local include_mode1="$2" # 1 = include hdmi_mode=1 (Pi4/5 & Bullseye64), 0 = omit (Lite)
+    local cvt_res="$1"       # e.g., "480 320"
+    local include_mode1="$2" # 1 = include hdmi_mode=1, 0 = omit
     local enable_kms="$3"    # 1 = keep/add vc4-kms-v3d (camera mode), 0 = disable vc4-kms-v3d
 
     log_info "Configuring ${CONFIG_TXT}..."
@@ -386,8 +422,9 @@ configure_boot_config() {
     strip_managed_block "$CONFIG_TXT"
 
     if [[ "$enable_kms" -eq 0 ]]; then
-        # Block dtoverlay=vc4-kms-v3d and vc4-fkms-v3d (FBCP CLOSE.jpg in Wiki)
+        # Disable KMS/FKMS and display_auto_detect so SPI fbdev does not conflict with DRM
         comment_out_config_pattern "$CONFIG_TXT" '^[[:space:]]*dtoverlay=vc4-f?kms-v3d'
+        comment_out_config_pattern "$CONFIG_TXT" '^[[:space:]]*display_auto_detect=1'
     else
         restore_commented_config_lines "$CONFIG_TXT"
     fi
@@ -399,10 +436,25 @@ configure_boot_config() {
         echo ""
         echo "$MARKER_BEGIN"
         echo "[all]"
+        if [[ "$enable_kms" -eq 0 ]]; then
+            if [[ $IS_PI4_OR_5 -eq 0 ]]; then
+                # Pi Zero 2 W (512MB RAM) -> gpu_mem=32, Pi 3 (1GB) -> gpu_mem=64
+                if [[ $MEM_TOTAL_KB -gt 0 && $MEM_TOTAL_KB -le 600000 ]]; then
+                    echo "gpu_mem=32"
+                else
+                    echo "gpu_mem=64"
+                fi
+            fi
+            echo "display_auto_detect=0"
+            echo "disable_fw_kms_setup=1"
+            echo "max_framebuffers=2"
+        fi
         echo "dtparam=spi=on"
         echo "${overlay_line}"
         echo "hdmi_force_hotplug=1"
-        echo "max_usb_current=1"
+        if [[ ! "$PI_MODEL" =~ Zero ]]; then
+            echo "max_usb_current=1"
+        fi
         echo "hdmi_group=2"
         if [[ "$include_mode1" -eq 1 ]]; then
             echo "hdmi_mode=1"
@@ -456,15 +508,160 @@ EOF
     log_ok "Wrote ${calib_conf} (Calibration=\"${calib_vals}\", SwapAxes=\"${swap_axes}\")"
 }
 
-configure_bookworm_x11_autostart() {
-    log_info "Configuring X11 auto-start for user '${TARGET_USER}'..."
+install_fb_sync_service() {
+    local fbdev_conf="/etc/X11/xorg.conf.d/99-fbdev.conf"
+    local helper="/usr/local/sbin/waveshare35a-fb-sync.sh"
+    local unit="/etc/systemd/system/waveshare35a-fb-sync.service"
 
-    # Ensure target user can access tty and framebuffer devices for startx
+    cat > "$helper" <<'EOF'
+#!/usr/bin/env bash
+# Automatically align /etc/X11/xorg.conf.d/99-fbdev.conf with the SPI LCD framebuffer (/dev/fb0 or /dev/fb1)
+set -euo pipefail
+
+CONF="/etc/X11/xorg.conf.d/99-fbdev.conf"
+[[ -f "$CONF" ]] || exit 0
+
+TARGET_FB=""
+for fb in /sys/class/graphics/fb*; do
+    [[ -r "${fb}/name" ]] || continue
+    name="$(cat "${fb}/name" 2>/dev/null || true)"
+    if [[ "$name" =~ (ili9486|fbtft|waveshare) ]]; then
+        TARGET_FB="/dev/$(basename "$fb")"
+        break
+    fi
+done
+
+if [[ -z "$TARGET_FB" ]]; then
+    if [[ -e /dev/fb1 ]]; then
+        TARGET_FB="/dev/fb1"
+    elif [[ -e /dev/fb0 ]]; then
+        TARGET_FB="/dev/fb0"
+    else
+        exit 0
+    fi
+fi
+
+sed -i "s|Option \"fbdev\" \"/dev/fb[0-9]\+\"|Option \"fbdev\" \"${TARGET_FB}\"|g" "$CONF"
+EOF
+    chmod 755 "$helper"
+
+    cat > "$unit" <<EOF
+[Unit]
+Description=Sync Waveshare 3.5inch SPI LCD Framebuffer Path for Xorg
+After=systemd-udev-settle.service local-fs.target
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=${helper}
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    systemctl daemon-reload || true
+    systemctl enable waveshare35a-fb-sync.service 2>/dev/null || true
+    log_ok "Installed boot-time SPI framebuffer sync service (waveshare35a-fb-sync.service)"
+}
+
+configure_bookworm_x11_autostart() {
+    log_info "Configuring X11 fbdev driver, permissions, and auto-start for user '${TARGET_USER}'..."
+
+    # 1. Install fbdev driver + xserver-xorg-legacy (REQUIRED on Trixie/Bookworm when KMS is disabled!)
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y xserver-xorg-video-fbdev xserver-xorg-legacy
+
+    # 2. Configure /etc/X11/Xwrapper.config (NO leading spaces!)
+    # Without needs_root_rights=yes, startx fails with "Cannot open /dev/tty0 (Permission denied)" when KMS is off.
+    local xwrapper="/etc/X11/Xwrapper.config"
+    mkdir -p /etc/X11
+    backup_file "$xwrapper"
+    cat > "$xwrapper" <<'EOF'
+allowed_users=anybody
+needs_root_rights=yes
+EOF
+    log_ok "Configured ${xwrapper} (needs_root_rights=yes)"
+
+    # Ensure target user belongs to tty and video groups
     if [[ "$TARGET_USER" != "root" ]]; then
         usermod -aG tty,video "$TARGET_USER" 2>/dev/null || true
     fi
 
-    # 1. ~/.bash_profile (guarded so SSH logins never hang trying to run startx!)
+    # 3. Disable conflicting X11 configs (20-noglamor.conf & 99-fbturbo.conf)
+    if [[ -f /usr/share/X11/xorg.conf.d/20-noglamor.conf ]]; then
+        backup_file /usr/share/X11/xorg.conf.d/20-noglamor.conf
+        mv -f /usr/share/X11/xorg.conf.d/20-noglamor.conf /usr/share/X11/xorg.conf.d/20-noglamor.conf.bak
+        log_ok "Disabled conflicting 20-noglamor.conf"
+    fi
+    if [[ -f /usr/share/X11/xorg.conf.d/99-fbturbo.conf ]]; then
+        backup_file /usr/share/X11/xorg.conf.d/99-fbturbo.conf
+        mv -f /usr/share/X11/xorg.conf.d/99-fbturbo.conf /usr/share/X11/xorg.conf.d/99-fbturbo.conf.bak
+        log_ok "Disabled conflicting 99-fbturbo.conf"
+    fi
+
+    # 4. Write explicit X11 fbdev configuration
+    mkdir -p /etc/X11/xorg.conf.d
+    if [[ $ENABLE_CAMERA -eq 1 ]]; then
+        rm -f /etc/X11/xorg.conf.d/99-fbdev.conf
+        local spi_conf="/etc/X11/xorg.conf.d/98-spi-screen.conf"
+        backup_file "$spi_conf"
+        cat > "$spi_conf" <<EOF
+${MARKER_BEGIN}
+Section "Device"
+    Identifier "SPI Screen"
+    Driver "fbdev"
+    Option "fbdev" "/dev/fb0"
+    Option "ShadowFB" "on"
+EndSection
+${MARKER_END}
+EOF
+        log_ok "Wrote camera coexistence config: ${spi_conf}"
+    else
+        rm -f /etc/X11/xorg.conf.d/98-spi-screen.conf
+        local spi_fb res_pair res_w res_h
+        spi_fb="$(detect_spi_fb_device)"
+        res_pair="$(get_screen_resolution)"
+        res_w="${res_pair%% *}"
+        res_h="${res_pair##* }"
+
+        local fbdev_conf="/etc/X11/xorg.conf.d/99-fbdev.conf"
+        backup_file "$fbdev_conf"
+        cat > "$fbdev_conf" <<EOF
+${MARKER_BEGIN}
+Section "ServerLayout"
+    Identifier "SPI Layout"
+    Screen "SPI Screen"
+EndSection
+
+Section "Device"
+    Identifier "SPI Display"
+    Driver "fbdev"
+    Option "fbdev" "${spi_fb}"
+    Option "ShadowFB" "on"
+EndSection
+
+Section "Monitor"
+    Identifier "SPI Monitor"
+EndSection
+
+Section "Screen"
+    Identifier "SPI Screen"
+    Monitor "SPI Monitor"
+    Device "SPI Display"
+    DefaultDepth 16
+    SubSection "Display"
+        Depth 16
+        Modes "${res_w}x${res_h}"
+        Virtual ${res_w} ${res_h}
+    EndSubSection
+EndSection
+${MARKER_END}
+EOF
+        log_ok "Wrote ${fbdev_conf} (fbdev=${spi_fb}, ${res_w}x${res_h}, 16-bit ShadowFB)"
+        install_fb_sync_service
+    fi
+
+    # 5. ~/.bash_profile (guarded so SSH logins never hang trying to run startx!)
     local bash_profile="${TARGET_HOME}/.bash_profile"
     touch "$bash_profile"
     backup_file "$bash_profile"
@@ -475,57 +672,34 @@ configure_bookworm_x11_autostart() {
 ${MARKER_BEGIN}
 # Auto-start Xorg on Waveshare 3.5" SPI LCD (only on local tty1; avoids SSH delay)
 if [ -z "\${SSH_CONNECTION:-}" ] && [ -z "\${DISPLAY:-}" ] && [ "\$(tty 2>/dev/null)" = "/dev/tty1" ]; then
-    if [ -e /dev/fb1 ]; then
+    SPI_FB=""
+    for fb in /sys/class/graphics/fb*; do
+        if [ -r "\${fb}/name" ] && grep -qiE 'ili9486|fbtft|waveshare' "\${fb}/name" 2>/dev/null; then
+            SPI_FB="/dev/\$(basename "\$fb")"
+            break
+        fi
+    done
+    if [ -n "\$SPI_FB" ]; then
+        export FRAMEBUFFER="\$SPI_FB"
+    elif [ -e /dev/fb1 ]; then
         export FRAMEBUFFER=/dev/fb1
     else
         export FRAMEBUFFER=/dev/fb0
     fi
-    startx 2> /tmp/xorg_errors
+    startx > /tmp/xorg_start.log 2> /tmp/xorg_errors
 fi
 ${MARKER_END}
 EOF
     chown "${TARGET_USER}:${TARGET_USER}" "$bash_profile"
     log_ok "Updated ${bash_profile}"
 
-    # 2. /usr/share/X11/xorg.conf.d/99-fbturbo.~ (per Wiki)
-    mkdir -p /usr/share/X11/xorg.conf.d
-    local fbturbo_tilde="/usr/share/X11/xorg.conf.d/99-fbturbo.~"
-    backup_file "$fbturbo_tilde"
-    cat > "$fbturbo_tilde" <<EOF
-${MARKER_BEGIN}
-Section "Device"
-    Identifier "Allwinner A10/A13 FBDEV"
-    Driver "fbturbo"
-    Option "fbdev" "/dev/fb0"
-    Option "SwapbuffersWait" "true"
-EndSection
-${MARKER_END}
-EOF
-
-    # If an active 99-fbturbo.conf points to /dev/fb0, back it up and move aside
-    if [[ -f /usr/share/X11/xorg.conf.d/99-fbturbo.conf ]]; then
-        backup_file /usr/share/X11/xorg.conf.d/99-fbturbo.conf
-        mv -f /usr/share/X11/xorg.conf.d/99-fbturbo.conf /usr/share/X11/xorg.conf.d/99-fbturbo.conf.bak
+    # 6. Disable LightDM if installed (we use CLI autologin + startx on tty1)
+    if systemctl list-unit-files lightdm.service 2>/dev/null | grep -q lightdm.service; then
+        systemctl disable lightdm.service 2>/dev/null || true
+        log_ok "Disabled lightdm.service (using tty1 autologin + startx)"
     fi
 
-    # 3. Camera coexistence X11 fbdev config (Wiki 3.1.1 Step 5)
-    if [[ $ENABLE_CAMERA -eq 1 ]]; then
-        mkdir -p /etc/X11/xorg.conf.d
-        local spi_conf="/etc/X11/xorg.conf.d/98-spi-screen.conf"
-        backup_file "$spi_conf"
-        cat > "$spi_conf" <<EOF
-${MARKER_BEGIN}
-Section "Device"
-    Identifier "SPI Screen"
-    Driver "fbdev"
-    Option "fbdev" "/dev/fb0"
-EndSection
-${MARKER_END}
-EOF
-        log_ok "Wrote camera coexistence config: ${spi_conf}"
-    fi
-
-    # 4. CLI auto-login & switch Wayland -> X11 (raspi-config)
+    # 7. CLI auto-login & switch Wayland -> X11 (raspi-config)
     if command -v raspi-config >/dev/null 2>&1; then
         log_info "Setting CLI auto-login (B2) and X11 backend (W1) via raspi-config..."
         raspi-config nonint do_boot_behaviour B2 || log_warn "raspi-config do_boot_behaviour B2 returned non-zero"
@@ -576,7 +750,6 @@ Icon=matchbox-keyboard.png
 Categories=Panel;Utility;MB
 EOF
 
-    # Inject panel launch button into LXPanel if config exists
     local panel_candidates=(
         "${TARGET_HOME}/.config/lxpanel/LXDE-pi/panels/panel"
         "/etc/xdg/lxpanel/LXDE-pi/panels/panel"
@@ -638,9 +811,9 @@ run_bookworm_lite() {
         log_info "Skipping apt upgrade/full-upgrade (--skip-upgrade)."
     fi
 
-    log_info "Installing minimal Xorg + fbdev driver..."
+    log_info "Installing minimal Xorg + fbdev + legacy wrapper..."
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xserver-xorg xinit
-    DEBIAN_FRONTEND=noninteractive apt-get install -y xserver-xorg-video-fbdev || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y xserver-xorg-video-fbdev xserver-xorg-legacy
 
     # Bookworm uses 'raspberrypi-ui-mods'; Trixie replaced it with modular 'rpd-x-core' metapackages
     local ui_mods_candidate
@@ -664,7 +837,7 @@ run_bookworm_lite() {
     fi
 
     install_waveshare35a_dtbo
-    configure_boot_config "640 480" 0 "$ENABLE_CAMERA"
+    configure_boot_config "480 320" 1 "$ENABLE_CAMERA"
     configure_bookworm_x11_autostart
     configure_touchscreen
 }
@@ -702,7 +875,6 @@ run_bullseye_64() {
     )
     log_ok "Installed /usr/local/bin/fbcp"
 
-    # Configure /etc/rc.local autostart
     local rc_local="/etc/rc.local"
     if [[ ! -f "$rc_local" ]]; then
         cat > "$rc_local" <<'EOF'
@@ -767,7 +939,6 @@ run_legacy_lcdshow() {
 
     log_info "Running ${repo_dir}/LCD35-show ${args[*]:-}..."
     if [[ $NO_REBOOT -eq 1 ]]; then
-        # Prevent LCD35-show from forcing an immediate reboot if --no-reboot was requested
         local patched="${repo_dir}/LCD35-show.noreboot"
         sed 's/^[[:space:]]*sudo[[:space:]]\+reboot/# reboot suppressed (--no-reboot)/g; s/^[[:space:]]*reboot/# reboot suppressed (--no-reboot)/g' \
             "${repo_dir}/LCD35-show" > "$patched"
@@ -796,15 +967,28 @@ run_uninstall() {
     strip_managed_block "${TARGET_HOME}/.bash_profile"
     strip_managed_block "/etc/rc.local"
 
+    systemctl disable waveshare35a-fb-sync.service 2>/dev/null || true
+    rm -f /etc/systemd/system/waveshare35a-fb-sync.service
+    rm -f /usr/local/sbin/waveshare35a-fb-sync.sh
+    systemctl daemon-reload 2>/dev/null || true
+
     rm -f /usr/share/X11/xorg.conf.d/99-calibration.conf
     rm -f /usr/share/X11/xorg.conf.d/99-fbturbo.~
     rm -f /etc/X11/xorg.conf.d/98-spi-screen.conf
+    rm -f /etc/X11/xorg.conf.d/99-fbdev.conf
     rm -f /usr/local/bin/fbcp
     rm -f /usr/bin/toggle-matchbox-keyboard.sh
     rm -f /usr/local/share/applications/toggle-matchbox-keyboard.desktop
 
     if [[ -f /usr/share/X11/xorg.conf.d/99-fbturbo.conf.bak ]]; then
         mv -f /usr/share/X11/xorg.conf.d/99-fbturbo.conf.bak /usr/share/X11/xorg.conf.d/99-fbturbo.conf
+    fi
+    if [[ -f /usr/share/X11/xorg.conf.d/20-noglamor.conf.bak ]]; then
+        mv -f /usr/share/X11/xorg.conf.d/20-noglamor.conf.bak /usr/share/X11/xorg.conf.d/20-noglamor.conf
+    fi
+
+    if [[ -d "${BACKUP_BASE}/latest" && -f "${BACKUP_BASE}/latest/etc/X11/Xwrapper.config" ]]; then
+        cp -a "${BACKUP_BASE}/latest/etc/X11/Xwrapper.config" /etc/X11/Xwrapper.config
     fi
 
     if [[ -d "${BACKUP_BASE}/latest" ]]; then
@@ -865,7 +1049,7 @@ main() {
     if [[ $ENABLE_CAMERA -eq 1 ]]; then
         log_info "Camera test command after reboot: libcamera-hello --qt-preview"
     fi
-    log_info "To fine-tune touch calibration later: Menu -> Preferences -> Calibrate Touchscreen"
+    log_info "To fine-tune touch calibration later: DISPLAY=:0 xinput_calibrator"
 
     if [[ $NO_REBOOT -eq 0 ]]; then
         log_info "Rebooting in 5 seconds... (Press Ctrl+C to cancel)"
