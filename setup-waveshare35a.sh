@@ -74,8 +74,8 @@ Usage:
   sudo bash setup-waveshare35a.sh [OPTIONS]
 
   # One-liner from GitHub:
-  curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/setup-waveshare35a.sh | sudo bash
-  curl -fsSL https://raw.githubusercontent.com/<USER>/<REPO>/main/setup-waveshare35a.sh | sudo bash -s -- --rotate 180 --keyboard
+  curl -fsSL https://raw.githubusercontent.com/seiunlab/waveshare-35a-setup/main/setup-waveshare35a.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/seiunlab/waveshare-35a-setup/main/setup-waveshare35a.sh | sudo bash -s -- --rotate 180 --keyboard
 
 Options:
   --mode <mode>       Setup mode (default: auto)
