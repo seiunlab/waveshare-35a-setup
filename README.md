@@ -8,8 +8,6 @@ GitHub にアップロードすれば、Raspberry Pi 上からワンライナー
 
 ## ワンライナー実行（GitHub 公開後）
 
-`<USER>/<REPO>` をご自身の GitHub ユーザー名・リポジトリ名に置き換えて実行してください。
-
 ### 標準セットアップ（OS・機種・Desktop/Lite を自動判定）
 ```bash
 curl -fsSL https://raw.githubusercontent.com/seiunlab/waveshare-35a-setup/main/setup-waveshare35a.sh | sudo bash
