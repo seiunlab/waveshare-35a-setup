@@ -6,6 +6,8 @@
 # Supports:
 #   - Raspberry Pi OS Trixie & Bookworm (Desktop: Pi 4 / Pi 5)
 #   - Raspberry Pi OS Trixie & Bookworm (Lite: All Raspberry Pi versions)
+#     * Auto-handles Trixie modular packages (rpd-x-core / rpd-theme / rpd-preferences)
+#       and Bookworm legacy package (raspberrypi-ui-mods)
 #   - Raspberry Pi OS Bullseye 64-bit (FBCP build + rc.local)
 #   - Raspberry Pi OS Bullseye 32-bit & Buster (waveshare/LCD-show)
 #   - Touch calibration (evdev + xinput-calibrator + 99-calibration.conf)
@@ -17,7 +19,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.1"
 MARKER_BEGIN="# >>> waveshare35a-auto-setup >>>"
 MARKER_END="# <<< waveshare35a-auto-setup <<<"
 DISABLED_TAG="# [waveshare35a-disabled] "
@@ -38,6 +40,17 @@ DO_UNINSTALL=0
 DO_FIX_ADS7846=0
 DRY_RUN=0
 TARGET_USER=""
+TEMP_DIRS=()
+
+cleanup_temp_dirs() {
+    local d
+    if [[ ${#TEMP_DIRS[@]} -gt 0 ]]; then
+        for d in "${TEMP_DIRS[@]}"; do
+            [[ -n "$d" && -d "$d" ]] && rm -rf "$d"
+        done
+    fi
+}
+trap cleanup_temp_dirs EXIT
 
 # ------------------------------------------------------------------------------
 # Logging Helpers
@@ -170,13 +183,14 @@ detect_environment() {
         OVERLAY_DIRS+=("${BOOT_DIR}/overlays")
     fi
 
-    # Detect Desktop vs Lite
+    # Detect Desktop vs Lite (check actual desktop metapackages/sessions, not bare xinit)
     IS_DESKTOP=0
     if dpkg -l raspberrypi-ui-mods 2>/dev/null | grep -q '^ii' || \
+       dpkg -l rpd-x-core 2>/dev/null | grep -q '^ii' || \
+       dpkg -l rpd-wayland-core 2>/dev/null | grep -q '^ii' || \
        dpkg -l lxsession 2>/dev/null | grep -q '^ii' || \
        dpkg -l labwc 2>/dev/null | grep -q '^ii' || \
-       dpkg -l wayfire 2>/dev/null | grep -q '^ii' || \
-       command -v startx >/dev/null 2>&1; then
+       dpkg -l wayfire 2>/dev/null | grep -q '^ii'; then
         IS_DESKTOP=1
     fi
 
@@ -209,7 +223,6 @@ detect_environment() {
                 elif [[ $IS_DESKTOP -eq 0 ]]; then
                     RESOLVED_MODE="bookworm-lite"
                 else
-                    # Non-Pi4/5 running Bookworm/Trixie Desktop: Wiki 3.1.2 approach without reinstalling full desktop
                     RESOLVED_MODE="bookworm-desktop"
                 fi
                 ;;
@@ -344,7 +357,7 @@ install_waveshare35a_dtbo() {
 
     local workdir
     workdir="$(mktemp -d)"
-    trap 'rm -rf "$workdir"' RETURN
+    TEMP_DIRS+=("$workdir")
 
     wget -q --show-progress -O "${workdir}/Waveshare35a.zip" "$WAVESHARE_DTBO_URL"
     unzip -qo "${workdir}/Waveshare35a.zip" -d "$workdir"
@@ -445,6 +458,11 @@ EOF
 
 configure_bookworm_x11_autostart() {
     log_info "Configuring X11 auto-start for user '${TARGET_USER}'..."
+
+    # Ensure target user can access tty and framebuffer devices for startx
+    if [[ "$TARGET_USER" != "root" ]]; then
+        usermod -aG tty,video "$TARGET_USER" 2>/dev/null || true
+    fi
 
     # 1. ~/.bash_profile (guarded so SSH logins never hang trying to run startx!)
     local bash_profile="${TARGET_HOME}/.bash_profile"
@@ -620,9 +638,23 @@ run_bookworm_lite() {
         log_info "Skipping apt upgrade/full-upgrade (--skip-upgrade)."
     fi
 
-    log_info "Installing minimal Xorg + LightDM + Raspberry Pi UI..."
+    log_info "Installing minimal Xorg + fbdev driver..."
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xserver-xorg xinit
-    DEBIAN_FRONTEND=noninteractive apt-get install -y lightdm raspberrypi-ui-mods
+    DEBIAN_FRONTEND=noninteractive apt-get install -y xserver-xorg-video-fbdev || true
+
+    # Bookworm uses 'raspberrypi-ui-mods'; Trixie replaced it with modular 'rpd-x-core' metapackages
+    local ui_mods_candidate
+    ui_mods_candidate="$(apt-cache policy raspberrypi-ui-mods 2>/dev/null | awk '/Candidate:/ {print $2}' || true)"
+
+    if [[ -n "$ui_mods_candidate" && "$ui_mods_candidate" != "(none)" ]]; then
+        log_info "Installing LightDM + Raspberry Pi UI (Bookworm: raspberrypi-ui-mods)..."
+        DEBIAN_FRONTEND=noninteractive apt-get install -y lightdm raspberrypi-ui-mods
+    else
+        log_info "Installing Raspberry Pi X11 Desktop (Trixie: rpd-x-core + rpd-theme + rpd-preferences)..."
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends rpd-x-core
+        DEBIAN_FRONTEND=noninteractive apt-get install -y rpd-theme rpd-preferences || \
+            log_warn "Optional rpd-theme / rpd-preferences skipped; continuing with rpd-x-core."
+    fi
 
     if [[ $INSTALL_BROWSER -eq 1 ]]; then
         log_info "Installing Chromium browser..."
@@ -649,7 +681,7 @@ run_bullseye_64() {
 
     local workdir
     workdir="$(mktemp -d)"
-    trap 'rm -rf "$workdir"' RETURN
+    TEMP_DIRS+=("$workdir")
 
     wget -q --show-progress -O "${workdir}/Rpi-fbcp.zip" "$WAVESHARE_FBCP_URL"
     unzip -qo "${workdir}/Rpi-fbcp.zip" -d "$workdir"
@@ -733,16 +765,16 @@ run_legacy_lcdshow() {
         args+=("$ROTATE")
     fi
 
-    log_info "Running ${repo_dir}/LCD35-show ${args[*]}..."
+    log_info "Running ${repo_dir}/LCD35-show ${args[*]:-}..."
     if [[ $NO_REBOOT -eq 1 ]]; then
         # Prevent LCD35-show from forcing an immediate reboot if --no-reboot was requested
         local patched="${repo_dir}/LCD35-show.noreboot"
         sed 's/^[[:space:]]*sudo[[:space:]]\+reboot/# reboot suppressed (--no-reboot)/g; s/^[[:space:]]*reboot/# reboot suppressed (--no-reboot)/g' \
             "${repo_dir}/LCD35-show" > "$patched"
         chmod +x "$patched"
-        (cd "$repo_dir" && bash "$patched" "${args[@]}")
+        (cd "$repo_dir" && bash "$patched" ${args[@]+"${args[@]}"})
     else
-        (cd "$repo_dir" && bash ./LCD35-show "${args[@]}")
+        (cd "$repo_dir" && bash ./LCD35-show ${args[@]+"${args[@]}"})
     fi
 }
 
