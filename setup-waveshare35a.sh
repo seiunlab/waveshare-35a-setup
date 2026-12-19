@@ -22,7 +22,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.2.1"
 MARKER_BEGIN="# >>> waveshare35a-auto-setup >>>"
 MARKER_END="# <<< waveshare35a-auto-setup <<<"
 DISABLED_TAG="# [waveshare35a-disabled] "
@@ -564,6 +564,29 @@ EOF
     log_ok "Installed boot-time SPI framebuffer sync service (waveshare35a-fb-sync.service)"
 }
 
+fix_duplicate_polkit_agent() {
+    # Prevent "GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed:
+    # An authentication agent already exists for the given subject"
+    # On Trixie/Bookworm Lite + rpd-x-core + startx, lxsession starts an auth agent
+    # while /etc/xdg/autostart/lxpolkit.desktop also launches lxpolkit, causing a duplicate.
+    if [[ -f /etc/xdg/autostart/lxpolkit.desktop ]]; then
+        local autostart_dir="${TARGET_HOME}/.config/autostart"
+        local override_file="${autostart_dir}/lxpolkit.desktop"
+        mkdir -p "$autostart_dir"
+        backup_file "$override_file"
+        cat > "$override_file" <<EOF
+${MARKER_BEGIN}
+[Desktop Entry]
+Type=Application
+Name=LXPolKit
+Hidden=true
+${MARKER_END}
+EOF
+        chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.config"
+        log_ok "Prevented duplicate lxpolkit autostart via ${override_file}"
+    fi
+}
+
 configure_bookworm_x11_autostart() {
     log_info "Configuring X11 fbdev driver, permissions, and auto-start for user '${TARGET_USER}'..."
 
@@ -718,6 +741,9 @@ EOF
             log_ok "Verified tty1 autologin user is '${TARGET_USER}'"
         fi
     fi
+
+    # 8. Prevent duplicate PolicyKit authentication agent popup on X11 startup
+    fix_duplicate_polkit_agent
 }
 
 install_virtual_keyboard() {
@@ -979,6 +1005,11 @@ run_uninstall() {
     rm -f /usr/local/bin/fbcp
     rm -f /usr/bin/toggle-matchbox-keyboard.sh
     rm -f /usr/local/share/applications/toggle-matchbox-keyboard.desktop
+
+    local polkit_override="${TARGET_HOME}/.config/autostart/lxpolkit.desktop"
+    if [[ -f "$polkit_override" ]] && grep -qF "$MARKER_BEGIN" "$polkit_override" 2>/dev/null; then
+        rm -f "$polkit_override"
+    fi
 
     if [[ -f /usr/share/X11/xorg.conf.d/99-fbturbo.conf.bak ]]; then
         mv -f /usr/share/X11/xorg.conf.d/99-fbturbo.conf.bak /usr/share/X11/xorg.conf.d/99-fbturbo.conf
