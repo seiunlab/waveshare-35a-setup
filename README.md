@@ -18,6 +18,7 @@ Raspberry Pi OS **Trixie (Debian 13)** での `raspberrypi-ui-mods` 廃止（`rp
 | Raspberry Pi 機種 | OS / エディション | アーキテクチャ | 検証バージョン | 検証日 | 結果 / 備考 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Raspberry Pi Zero 2 W** | Raspberry Pi OS Trixie (Lite) | 64-bit (`arm64`) | `v1.2.0` | 2026-12-18 | ✅ 動作確認済み（自動判定 `bookworm-lite`） |
+| **Raspberry Pi 4** | Raspberry Pi OS Trixie (Lite) | 64-bit (`arm64`) | `v1.2.1` | 2026-12-20 | ✅ 動作確認済み（自動判定 `bookworm-lite`） |
 
 > 他の機種・OS での動作報告も歓迎しています。
 
@@ -106,6 +107,7 @@ sudo bash setup-waveshare35a.sh
 
 ## 更新履歴
 
+* **v1.2.1**: Trixie / Bookworm Lite + `startx` 環境で起動時に発生する PolicyKit 認証エージェント二重起動エラー（`GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed`）を `~/.config/autostart/lxpolkit.desktop` のオーバーライドにより解消。
 * **v1.2.0**: Raspberry Pi Zero 2 W / Pi 3 + Trixie での「白→黒のまま停止」問題を修正（`xserver-xorg-legacy` + `Xwrapper.config`、`99-fbdev.conf`、起動時 SPI fb 自動同期サービス、`gpu_mem`・`display_auto_detect=0` 対応、`lightdm` 無効化）。
 * **v1.1.1**: `trap ... RETURN` と `set -u` の競合による `workdir: unbound variable` エラーを修正。
 * **v1.1.0**: Raspberry Pi OS Trixie (Debian 13) の `rpd-x-core` メタパッケージに対応。
