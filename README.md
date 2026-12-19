@@ -19,6 +19,7 @@ Raspberry Pi OS **Trixie (Debian 13)** での `raspberrypi-ui-mods` 廃止（`rp
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Raspberry Pi Zero 2 W** | Raspberry Pi OS Trixie (Lite) | 64-bit (`arm64`) | `v1.2.0` | 2026-12-18 | ✅ 動作確認済み（自動判定 `bookworm-lite`） |
 | **Raspberry Pi 4** | Raspberry Pi OS Trixie (Lite) | 64-bit (`arm64`) | `v1.2.1` | 2026-12-20 | ✅ 動作確認済み（自動判定 `bookworm-lite`） |
+| **Raspberry Pi 5** | Raspberry Pi OS Trixie (Lite) | 64-bit (`arm64`) | `v1.2.1` | 2026-12-20 | ✅ 動作確認済み（自動判定 `bookworm-lite`） |
 
 > 他の機種・OS での動作報告も歓迎しています。
 
